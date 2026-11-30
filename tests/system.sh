@@ -153,7 +153,13 @@ runner() {  # the exact ssh the reusable workflow runs; $1 is the command the cl
 printf '\n\033[1mmesh registration\033[0m\n'
 MESH_T="$T/mesh"
 mkdir -p "$MESH_T"
-OUT="$(MESH_DIR="$MESH_T" "$PREFIX/deploy/install.sh" 2>&1)"; RC=$?
+# Each install restarts the unit; four more in a few seconds would trip
+# systemd's start rate limit (StartLimitBurst) and fail everything after.
+mesh_install() {
+    systemctl reset-failed "$NAME.service" 2>/dev/null || true
+    OUT="$(MESH_DIR="$MESH_T" "$PREFIX/deploy/install.sh" 2>&1)"; RC=$?
+}
+mesh_install
 check "install.sh with MESH_REGISTER=auto and a mesh dir succeeds" test "$RC" = 0
 check "  writes projects.d/NAME.toml" test -f "$MESH_T/projects.d/$NAME.toml"
 check "  root-owned, mode 644" bash -c '[[ $(stat -c "%U:%a" "$0") = root:644 ]]' "$MESH_T/projects.d/$NAME.toml"
@@ -163,16 +169,17 @@ check "  with the project's name, user, command and cwd" bash -c '
     grep -qx "timeout_s = 1800" "$f"' _ "$MESH_T/projects.d/$NAME.toml" "$NAME" "$SVC_USER" "$PREFIX"
 rm -rf "$MESH_T/projects.d"
 echo "MESH_REGISTER=no" >> "$PREFIX/deploy/easy-deploy.conf"
-OUT="$(MESH_DIR="$MESH_T" "$PREFIX/deploy/install.sh" 2>&1)"; RC=$?
+mesh_install
 check "MESH_REGISTER=no writes nothing" bash -c '[[ $0 = 0 ]] && [[ ! -e $1/projects.d ]]' "$RC" "$MESH_T"
 sed -i "/^MESH_REGISTER=/d" "$PREFIX/deploy/easy-deploy.conf"
 rm -rf "$MESH_T"
-OUT="$(MESH_DIR="$MESH_T" "$PREFIX/deploy/install.sh" 2>&1)"; RC=$?
+mesh_install
 check "MESH_REGISTER=auto without a mesh dir skips it" bash -c '[[ $0 = 0 ]] && [[ ! -e $1 ]]' "$RC" "$MESH_T"
 echo "MESH_REGISTER=yes" >> "$PREFIX/deploy/easy-deploy.conf"
-OUT="$(MESH_DIR="$MESH_T" "$PREFIX/deploy/install.sh" 2>&1)"; RC=$?
+mesh_install
 check "MESH_REGISTER=yes without a mesh dir fails loudly" bash -c '[[ $0 != 0 ]] && grep -q "does not exist" <<<"$1"' "$RC" "$OUT"
 sed -i "/^MESH_REGISTER=/d" "$PREFIX/deploy/easy-deploy.conf"
+systemctl reset-failed "$NAME.service" 2>/dev/null || true
 
 printf '\n\033[1mdeploys through the forced command\033[0m\n'
 
